@@ -27,7 +27,9 @@ func NewIngestService(store *store.Store, subjects []model.Subject) *IngestServi
 	copySubjects := append([]model.Subject(nil), subjects...)
 	allowed := make(map[string]struct{}, len(copySubjects))
 	for _, subject := range copySubjects {
-		allowed[subject.Name] = struct{}{}
+		if !subject.Archived {
+			allowed[subject.Name] = struct{}{}
+		}
 	}
 	return &IngestService{store: store, subjects: copySubjects, allowed: allowed}
 }
@@ -35,14 +37,14 @@ func NewIngestService(store *store.Store, subjects []model.Subject) *IngestServi
 func (s *IngestService) Subjects() []model.Subject {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]model.Subject(nil), s.subjects...)
+	return append(make([]model.Subject, 0, len(s.subjects)), s.subjects...)
 }
 
 func (s *IngestService) CreateEntry(date, subject string, minutes int, ts time.Time) (model.Entry, error) {
 	subject = normalizeSubjectName(subject)
 	s.mu.RLock()
+	defer s.mu.RUnlock()
 	_, ok := s.allowed[subject]
-	s.mu.RUnlock()
 	if !ok {
 		return model.Entry{}, fmt.Errorf("unknown subject: %s", subject)
 	}
@@ -95,11 +97,19 @@ func (s *IngestService) AddSubject(name string) (model.Subject, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.allowed[name]; ok {
+	idx := s.subjectIndex(name)
+	if idx >= 0 && !s.subjects[idx].Archived {
 		return model.Subject{}, fmt.Errorf("subject already exists: %s", name)
 	}
-	subject := model.Subject{Name: name, Color: model.DefaultSubjectColor(len(s.subjects))}
-	next := append(append([]model.Subject(nil), s.subjects...), subject)
+	next := append([]model.Subject(nil), s.subjects...)
+	subject := model.Subject{Name: name, Color: model.DefaultSubjectColor(len(next))}
+	if idx >= 0 {
+		subject = next[idx]
+		subject.Archived = false
+		next[idx] = subject
+	} else {
+		next = append(next, subject)
+	}
 	if err := s.store.SaveSubjects(next); err != nil {
 		return model.Subject{}, err
 	}
@@ -117,14 +127,8 @@ func (s *IngestService) UpdateSubjectColor(name, color string) (model.Subject, e
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	idx := -1
-	for i, subject := range s.subjects {
-		if subject.Name == name {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
+	idx := s.subjectIndex(name)
+	if idx < 0 || s.subjects[idx].Archived {
 		return model.Subject{}, fmt.Errorf("unknown subject: %s", name)
 	}
 	next := append([]model.Subject(nil), s.subjects...)
@@ -134,6 +138,65 @@ func (s *IngestService) UpdateSubjectColor(name, color string) (model.Subject, e
 	}
 	s.subjects = next
 	return next[idx], nil
+}
+
+func (s *IngestService) RenameSubject(name, newName string) (model.Subject, error) {
+	name, newName = normalizeSubjectName(name), normalizeSubjectName(newName)
+	if newName == "" {
+		return model.Subject{}, fmt.Errorf("subject name is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := s.subjectIndex(name)
+	if idx < 0 || s.subjects[idx].Archived {
+		return model.Subject{}, store.ErrNotFound
+	}
+	if name == newName {
+		return s.subjects[idx], nil
+	}
+	if s.subjectIndex(newName) >= 0 {
+		return model.Subject{}, fmt.Errorf("subject already exists: %s", newName)
+	}
+	next := append([]model.Subject(nil), s.subjects...)
+	next[idx].Name = newName
+	if err := s.store.RenameSubject(next, name, newName); err != nil {
+		return model.Subject{}, err
+	}
+	s.subjects = next
+	delete(s.allowed, name)
+	s.allowed[newName] = struct{}{}
+	return next[idx], nil
+}
+
+func (s *IngestService) ArchiveSubject(name string) error {
+	name = normalizeSubjectName(name)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := s.subjectIndex(name)
+	if idx < 0 {
+		return store.ErrNotFound
+	}
+	if s.subjects[idx].Archived {
+		return nil
+	}
+	next := append([]model.Subject(nil), s.subjects...)
+	next[idx].Archived = true
+	if err := s.store.SaveSubjects(next); err != nil {
+		return err
+	}
+	s.subjects = next
+	delete(s.allowed, name)
+	return nil
+}
+
+// subjectIndex must be called with the service lock held.
+func (s *IngestService) subjectIndex(name string) int {
+	for i, subject := range s.subjects {
+		if subject.Name == name {
+			return i
+		}
+	}
+	return -1
 }
 
 func (s *IngestService) ListEntries(from, to string) ([]model.Entry, error) {

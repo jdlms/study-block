@@ -55,6 +55,20 @@ func TestEntriesGET(t *testing.T) {
 	}
 }
 
+func TestEntriesGETEmptyRangeReturnsJSONArray(t *testing.T) {
+	h := newTestAPIHandler(t)
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/entries?from=2026-04-23&to=2026-05-22", nil)
+	res := httptest.NewRecorder()
+	mux.ServeHTTP(res, req)
+
+	if res.Code != http.StatusOK || strings.TrimSpace(res.Body.String()) != "[]" {
+		t.Fatalf("status = %d, body = %q; want 200 with []", res.Code, res.Body.String())
+	}
+}
+
 func TestClearLocalTestingRoute(t *testing.T) {
 	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -142,6 +156,59 @@ func TestSubjectsPOST(t *testing.T) {
 	if len(subjects) != 2 || subjects[1].Name != "physics" {
 		t.Fatalf("subjects = %#v, want physics appended", subjects)
 	}
+}
+
+func TestTopicRenameRemoveAndRestore(t *testing.T) {
+	h := newTestAPIHandler(t)
+	mux := http.NewServeMux()
+	h.Register(mux)
+	request := func(method, path, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, httptest.NewRequest(method, path, strings.NewReader(body)))
+		if res.Code != status {
+			t.Fatalf("%s %s: got %d (%s), want %d", method, path, res.Code, res.Body, status)
+		}
+		return res
+	}
+	entries := func() []model.Entry {
+		t.Helper()
+		var all []model.Entry
+		res := request(http.MethodGet, "/api/entries?from=2026-04-01&to=2026-04-30", "", http.StatusOK)
+		if err := json.NewDecoder(res.Body).Decode(&all); err != nil {
+			t.Fatal(err)
+		}
+		return all
+	}
+	before := entries()
+	request(http.MethodPatch, "/api/subjects/math", `{"name":"physics"}`, http.StatusBadRequest)
+	request(http.MethodPatch, "/api/subjects/math", `{"name":"  "}`, http.StatusBadRequest)
+	renamed := request(http.MethodPatch, "/api/subjects/math", `{"name":"  Algebra  "}`, http.StatusOK)
+	var subject model.Subject
+	if err := json.NewDecoder(renamed.Body).Decode(&subject); err != nil || subject.Name != "algebra" || subject.Color != "#111" {
+		t.Fatalf("renamed subject = %#v, error = %v", subject, err)
+	}
+	before[0].Subject = "algebra"
+	checkEntries := func() {
+		t.Helper()
+		if got := entries(); len(got) != 2 || got[0] != before[0] || got[1] != before[1] {
+			t.Fatalf("entries changed: got %#v, want %#v", got, before)
+		}
+	}
+	checkEntries()
+	request(http.MethodDelete, "/api/subjects/math", "", http.StatusNotFound)
+	request(http.MethodDelete, "/api/subjects/algebra", "", http.StatusNoContent)
+	checkEntries()
+	var subjects []model.Subject
+	res := request(http.MethodGet, "/api/subjects", "", http.StatusOK)
+	if err := json.NewDecoder(res.Body).Decode(&subjects); err != nil || len(subjects) != 2 || !subjects[0].Archived {
+		t.Fatalf("archived list = %#v, error = %v", subjects, err)
+	}
+	entry := `{"date":"2026-04-23","subject":"algebra","minutes":30}`
+	request(http.MethodPost, "/api/entries", entry, http.StatusBadRequest)
+	request(http.MethodPost, "/api/subjects", `{"name":"algebra"}`, http.StatusCreated)
+	checkEntries()
+	request(http.MethodPost, "/api/entries", entry, http.StatusCreated)
 }
 
 func TestSubjectColorPATCH(t *testing.T) {

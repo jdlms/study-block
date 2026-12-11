@@ -1,8 +1,9 @@
 package model
 
 type Subject struct {
-	Name  string `json:"name"`
-	Color string `json:"color"`
+	Name     string `json:"name"`
+	Color    string `json:"color"`
+	Archived bool   `json:"archived,omitempty"`
 }
 
 var palette = []string{

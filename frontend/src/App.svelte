@@ -36,6 +36,50 @@
     let editDate = null;
     let editSubject = "";
     let editMinutes = "";
+    let topicDialog;
+    let topicTarget = "";
+    let topicName = "";
+    let topicError = "";
+    let topicSaving = false;
+
+    function openTopicEditor() {
+        if (!activeSubjects.length) return;
+        selectTopic(selectedSubject || activeSubjects[0].name);
+        topicDialog.showModal();
+    }
+
+    function selectTopic(name) {
+        topicTarget = name;
+        topicName = name;
+        topicError = "";
+    }
+
+    async function saveTopic(remove = false) {
+        if (!topicTarget || topicSaving || (!remove && !topicName.trim())) return;
+        if (remove && !window.confirm(`Remove “${topicTarget}” from active topics? Its logged minutes will be kept.`)) return;
+        topicSaving = true;
+        topicError = "";
+        try {
+            const previous = topicTarget;
+            const res = await fetch(`/api/subjects/${encodeURIComponent(previous)}`, remove
+                ? { method: "DELETE" }
+                : {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ name: topicName }),
+                });
+            if (!res.ok) throw new Error((await res.text()).trim() || "Failed to update topic");
+            const updated = remove ? null : await res.json();
+            const wasSelected = selectedSubject === previous;
+            topicDialog.close();
+            await load();
+            if (updated && wasSelected) selectedSubject = updated.name;
+        } catch (err) {
+            topicError = err.message || "Failed to update topic";
+        } finally {
+            topicSaving = false;
+        }
+    }
 
     function openColorPicker(subjectName) {
         colorTarget = subjectName;
@@ -184,12 +228,13 @@
     }
 
     function openEditModal(date, preferredSubject = "") {
-        if (!date) {
+        if (!date || !activeSubjects.length) {
             return;
         }
         editDate = date;
-        editSubject =
-            preferredSubject || selectedSubject || subjects[0]?.name || "";
+        editSubject = [preferredSubject, selectedSubject].find((name) =>
+            activeSubjects.some((subject) => subject.name === name),
+        ) || activeSubjects[0].name;
         syncEditMinutes();
         editOpen = true;
     }
@@ -304,7 +349,7 @@
             }
 
             const nextSubjects = await subjectsRes.json();
-            const nextEntries = await entriesRes.json();
+            const nextEntries = (await entriesRes.json()) ?? [];
             const nextSubjectsSignature = JSON.stringify(nextSubjects);
             const nextEntriesSignature = JSON.stringify(nextEntries);
 
@@ -337,9 +382,10 @@
         };
     });
 
+    $: activeSubjects = subjects.filter((subject) => !subject.archived);
     $: if (
         selectedSubject &&
-        !subjects.some((subject) => subject.name === selectedSubject)
+        !activeSubjects.some((subject) => subject.name === selectedSubject)
     ) {
         selectedSubject = "";
     }
@@ -351,7 +397,10 @@
         acc.set(key, (acc.get(key) || 0) + entry.minutes);
         return acc;
     }, new Map());
-    $: datasets = subjects.map((subject) => ({
+    $: chartSubjects = subjects.filter((subject) => !subject.archived ||
+        dates.some((date) => totals.has(`${formatDate(date)}:${subject.name}`)),
+    );
+    $: datasets = chartSubjects.map((subject) => ({
         label: subject.name,
         data: dates.map((date) => {
             const value = totals.get(`${formatDate(date)}:${subject.name}`);
@@ -453,37 +502,77 @@
                 <Bar {data} {options} />
             </div>
             <div class="legend">
-                {#each subjects as subject}
-                    <div
-                        class="legend-item"
-                        class:active={selectedSubject === subject.name}
-                    >
-                        <span
-                            class="swatch"
-                            role="button"
-                            tabindex="0"
-                            style={`background: ${subject.color}`}
-                            on:click={() => openColorPicker(subject.name)}
-                            on:keydown={(e) => {
-                                if (e.key === "Enter" || e.key === " ")
-                                    openColorPicker(subject.name);
-                            }}
-                        ></span>
-                        <span
-                            class="subject-name"
-                            role="button"
-                            tabindex="0"
-                            on:click={() => toggleSubjectFilter(subject.name)}
-                            on:keydown={(e) => {
-                                if (e.key === "Enter" || e.key === " ")
-                                    toggleSubjectFilter(subject.name);
-                            }}>{subject.name}</span
+                {#each chartSubjects as subject (subject.name)}
+                    {#if subject.archived}
+                        <div class="legend-item archived-topic">
+                            <span class="swatch" style={`background: ${subject.color}`}></span>
+                            <span>{subject.name} (removed)</span>
+                        </div>
+                    {:else}
+                        <div
+                            class="legend-item"
+                            class:active={selectedSubject === subject.name}
                         >
-                    </div>
+                            <span
+                                class="swatch"
+                                role="button"
+                                tabindex="0"
+                                style={`background: ${subject.color}`}
+                                on:click={() => openColorPicker(subject.name)}
+                                on:keydown={(e) => {
+                                    if (e.key === "Enter" || e.key === " ")
+                                        openColorPicker(subject.name);
+                                }}
+                            ></span>
+                            <span
+                                class="subject-name"
+                                role="button"
+                                tabindex="0"
+                                on:click={() => toggleSubjectFilter(subject.name)}
+                                on:keydown={(e) => {
+                                    if (e.key === "Enter" || e.key === " ")
+                                        toggleSubjectFilter(subject.name);
+                                }}>{subject.name}</span
+                            >
+                        </div>
+                    {/if}
                 {/each}
-                <button class="add-topic" on:click={addSubject}>add</button>
+                <div class="topic-links">
+                    <button type="button" class="topic-link" on:click={addSubject}>add</button>
+                    <button type="button" class="topic-link" disabled={!activeSubjects.length} on:click={openTopicEditor}>edit</button>
+                </div>
             </div>
         {/if}
+
+        <dialog class="modal topic-dialog" bind:this={topicDialog} aria-labelledby="topic-dialog-title"
+            on:cancel={(event) => { if (topicSaving) event.preventDefault(); }}>
+            <form on:submit|preventDefault={() => saveTopic()}>
+                <h3 id="topic-dialog-title">Edit topics</h3>
+                <div class="topic-field">
+                    <label for="topic-target">Topic</label>
+                    <select
+                        id="topic-target"
+                        value={topicTarget}
+                        on:change={(event) => selectTopic(event.currentTarget.value)}
+                        disabled={topicSaving}
+                    >
+                        {#each activeSubjects as subject (subject.name)}
+                            <option value={subject.name}>{subject.name}</option>
+                        {/each}
+                    </select>
+                </div>
+                <div class="topic-field">
+                    <label for="topic-name">Name</label>
+                    <input id="topic-name" bind:value={topicName} required disabled={topicSaving} />
+                </div>
+                {#if topicError}<div class="error" role="alert">{topicError}</div>{/if}
+                <div class="modal-actions">
+                    <button type="button" class="remove-topic" disabled={topicSaving} on:click={() => saveTopic(true)}>Remove</button>
+                    <button type="button" disabled={topicSaving} on:click={() => topicDialog.close()}>Cancel</button>
+                    <button type="submit" disabled={topicSaving || !topicName.trim() || topicName.trim().toLowerCase() === topicTarget}>Rename</button>
+                </div>
+            </form>
+        </dialog>
 
         {#if editOpen}
             <div
@@ -516,7 +605,7 @@
                             bind:value={editSubject}
                             on:change={syncEditMinutes}
                         >
-                            {#each subjects as subject}
+                            {#each activeSubjects as subject}
                                 <option value={subject.name}
                                     >{subject.name}</option
                                 >
@@ -639,8 +728,13 @@
         cursor: pointer;
     }
 
-    .add-topic {
+    .topic-links {
+        display: inline-flex;
         margin-left: auto;
+        gap: 4px;
+    }
+
+    .topic-link {
         border: none;
         background: transparent;
         color: #94a3b8;
@@ -649,8 +743,50 @@
         font-size: 0.9rem;
     }
 
-    .add-topic:hover {
+    .topic-link:hover:not(:disabled) {
         color: #cbd5e1;
+    }
+
+    .topic-link:disabled,
+    .modal-actions button:disabled {
+        cursor: default;
+        opacity: 0.5;
+    }
+
+    .archived-topic {
+        color: #94a3b8;
+    }
+
+    .archived-topic .swatch {
+        cursor: default;
+        transform: none;
+    }
+
+    .topic-dialog:not([open]) {
+        display: none;
+    }
+
+    .topic-dialog {
+        color: #f8fafc;
+    }
+
+    .topic-dialog::backdrop {
+        background: rgba(2, 6, 23, 0.55);
+    }
+
+    .topic-dialog form,
+    .topic-field {
+        display: grid;
+        gap: 10px;
+    }
+
+    .topic-field {
+        gap: 6px;
+    }
+
+    .modal-actions .remove-topic {
+        margin-right: auto;
+        color: #fca5a5;
     }
 
     .swatch {

@@ -126,32 +126,16 @@ func bootstrapSubjects(db *store.Store, configured []model.Subject) ([]model.Sub
 	if err != nil {
 		return nil, err
 	}
-	if len(stored) == 0 {
-		if len(configured) == 0 {
-			return nil, fmt.Errorf("no subjects configured and none stored in database")
-		}
-		if err := db.SaveSubjects(configured); err != nil {
-			return nil, err
-		}
-		return configured, nil
+	// Configured topics seed a new database; stored topics are authoritative
+	// after that, so configured names cannot reappear after a rename.
+	if stored != nil {
+		return stored, nil
 	}
-
-	seen := make(map[string]struct{}, len(stored))
-	merged := append([]model.Subject(nil), stored...)
-	for _, subject := range stored {
-		seen[subject.Name] = struct{}{}
+	if len(configured) == 0 {
+		return nil, fmt.Errorf("no subjects configured and none stored in database")
 	}
-	for _, subject := range configured {
-		if _, ok := seen[subject.Name]; ok {
-			continue
-		}
-		subject.Color = model.DefaultSubjectColor(len(merged))
-		merged = append(merged, subject)
+	if err := db.SaveSubjects(configured); err != nil {
+		return nil, err
 	}
-	if len(merged) != len(stored) {
-		if err := db.SaveSubjects(merged); err != nil {
-			return nil, err
-		}
-	}
-	return merged, nil
+	return configured, nil
 }

@@ -84,7 +84,9 @@ func (s *TelegramService) handleMessage(ctx context.Context, msg Message) {
 	case "subjects":
 		var names []string
 		for _, subject := range s.ingest.Subjects() {
-			names = append(names, subject.Name)
+			if !subject.Archived {
+				names = append(names, subject.Name)
+			}
 		}
 		s.sendMessage(ctx, msg.Chat.ID, "Subjects: "+strings.Join(names, ", "))
 	case "today":

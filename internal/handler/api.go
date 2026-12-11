@@ -56,28 +56,50 @@ func (h *APIHandler) subjects(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *APIHandler) subjectByName(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPatch {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
 	name := strings.TrimPrefix(r.URL.Path, "/api/subjects/")
 	if strings.TrimSpace(name) == "" {
 		http.NotFound(w, r)
 		return
 	}
-	var req struct {
-		Color string `json:"color"`
+	switch r.Method {
+	case http.MethodPatch:
+		var req struct {
+			Name  *string `json:"name"`
+			Color *string `json:"color"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || (req.Name == nil) == (req.Color == nil) {
+			http.Error(w, "provide either name or color", http.StatusBadRequest)
+			return
+		}
+		if req.Name != nil {
+			subject, err := h.ingest.RenameSubject(name, *req.Name)
+			if errors.Is(err, store.ErrNotFound) {
+				http.NotFound(w, r)
+			} else if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+			} else {
+				writeJSON(w, http.StatusOK, subject)
+			}
+			return
+		}
+		subject, err := h.ingest.UpdateSubjectColor(name, *req.Color)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, http.StatusOK, subject)
+	case http.MethodDelete:
+		if err := h.ingest.ArchiveSubject(name); errors.Is(err, store.ErrNotFound) {
+			http.NotFound(w, r)
+		} else if err != nil {
+			http.Error(w, "could not remove topic", http.StatusInternalServerError)
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+	default:
+		w.Header().Set("Allow", "PATCH, DELETE")
+		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid json", http.StatusBadRequest)
-		return
-	}
-	subject, err := h.ingest.UpdateSubjectColor(name, req.Color)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	writeJSON(w, http.StatusOK, subject)
 }
 
 func (h *APIHandler) entries(w http.ResponseWriter, r *http.Request) {

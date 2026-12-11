@@ -61,7 +61,7 @@ func (s *Store) CreateEntry(entry model.Entry) error {
 }
 
 func (s *Store) ListEntries(from, to string) ([]model.Entry, error) {
-	var entries []model.Entry
+	entries := make([]model.Entry, 0)
 	err := s.db.View(func(tx *bbolt.Tx) error {
 		c := tx.Bucket(entriesBucket).Cursor()
 		for k, v := c.First(); k != nil; k, v = c.Next() {
@@ -158,13 +158,47 @@ func (s *Store) LoadSubjects() ([]model.Subject, error) {
 }
 
 func (s *Store) SaveSubjects(subjects []model.Subject) error {
+	return s.db.Update(func(tx *bbolt.Tx) error { return saveSubjects(tx, subjects) })
+}
+
+// RenameSubject commits the topic and historical entries in the same transaction.
+// Entry keys do not contain the subject name, so IDs and ordering stay intact.
+func (s *Store) RenameSubject(subjects []model.Subject, from, to string) error {
 	return s.db.Update(func(tx *bbolt.Tx) error {
-		buf, err := json.Marshal(subjects)
-		if err != nil {
+		bucket := tx.Bucket(entriesBucket)
+		updates := make(map[string][]byte)
+		if err := bucket.ForEach(func(key, value []byte) error {
+			var entry model.Entry
+			if err := json.Unmarshal(value, &entry); err != nil {
+				return err
+			}
+			if entry.Subject == from {
+				entry.Subject = to
+				buf, err := json.Marshal(entry)
+				if err != nil {
+					return err
+				}
+				updates[string(key)] = buf
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
-		return tx.Bucket(metadataBucket).Put(subjectsKey, buf)
+		for key, value := range updates {
+			if err := bucket.Put([]byte(key), value); err != nil {
+				return err
+			}
+		}
+		return saveSubjects(tx, subjects)
 	})
+}
+
+func saveSubjects(tx *bbolt.Tx, subjects []model.Subject) error {
+	buf, err := json.Marshal(subjects)
+	if err != nil {
+		return err
+	}
+	return tx.Bucket(metadataBucket).Put(subjectsKey, buf)
 }
 
 func entryKey(entry model.Entry) string {
